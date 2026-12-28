@@ -61,7 +61,7 @@ use crate::boxed::CloneIn;
 /// ```
 ///
 /// [`Rc`] doesn't have [`DerefMut`] implementation, but we can use the same pattern
-/// as we would do with [`alloc:rc::Rc`]:
+/// as we would do with [`std::rc::Rc`]:
 ///
 /// ```
 /// use core::cell::RefCell;

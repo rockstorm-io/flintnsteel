@@ -220,7 +220,7 @@ impl Display for AllocError {
 ///
 /// When `allocator_api` feature is enabled or if you use `allocator-api2` crate,
 /// the [`std::vec::Vec`] will allow user to define an allocator. [`Arena`] allocator
-/// does implement [`Allocator`] trait required for this extension, but the features
+/// does implement `Allocator` trait required for this extension, but the features
 /// are still limited.
 ///
 /// This struct is a better alternative to the above scenario because it doesn't

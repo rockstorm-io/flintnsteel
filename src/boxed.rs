@@ -240,7 +240,6 @@ tuple_clone_in! {
 /// arena.reset();
 /// ```
 ///
-/// [`Box::pin`]: crate::boxed::Box::pin
 /// [`Box`]: crate::boxed::Box
 pub struct Box<'a, T: ?Sized> {
     ptr: NonNull<T>,

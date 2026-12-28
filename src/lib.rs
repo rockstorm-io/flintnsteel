@@ -1,10 +1,4 @@
-//! An arena allocator, light and fast.
-//!
-//! There are already many great arena allocators, the goal of this one wasn't just to
-//! make a faster one, but to remove the overhead of the features you don't use. In other words,
-//! this is an attempt of making one single crate for a case when you need to allocate a bulk of strings,
-//! and for a case when you need reference-counted allocations, multithreaded sharing and drop types.
-//! And remember, the second case shouldn't make the first one slower.
+//! An arena allocator, light and fast, and a set of utilities and types to interact with it.
 //!
 //! This crate provides:
 //! - [`Arena`] allocator.
@@ -52,12 +46,14 @@
 //! Since the allocator uses `GlobalAlloc` as a base allocator, the `alloc` crate required,
 //! but `std` crate can be disabled using `no_std` feature.
 //!
-//! Disabling `std` will also turn off [`ArenaPool`] and [`ArenaPoolGuard`], because they
+//! Disabling `std` also turns off [`ArenaPool`] and [`ArenaPoolGuard`], because they
 //! depend on [`Mutex`]
 //!
 //! [`Mutex`]: std::sync::Mutex
 //! [`Vec`]: vec::Vec
 //! [`Box`]: boxed::Box
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 #![cfg_attr(feature = "no_std", no_std)]
 #![cfg_attr(feature = "allocator_api", feature(allocator_api))]
@@ -792,6 +788,7 @@ pub(crate) fn panic_alloc() -> ! {
 /// the main allocation interface
 /// 
 /// [`CloneIn`]: boxed::CloneIn
+/// [`Vec`]: vec::Vec
 #[repr(transparent)]
 #[derive(Debug)]
 pub struct Arena {
