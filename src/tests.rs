@@ -232,6 +232,16 @@ fn arena_layout_size_0() {
 }
 
 #[test]
+fn arena_reset_multiple() {
+    let mut arena = Arena::new();
+    arena.alloc_slice_with(|_| 0, 1024);
+    arena.alloc_slice_with(|_| 1, 1024 * 8);
+    arena.reset();
+    let v = arena.alloc(1);
+    assert_eq!(*v, 1);
+}
+
+#[test]
 fn arena_multiple_values() {
     let arena = Arena::new();
     let a = arena.alloc(1i32);
