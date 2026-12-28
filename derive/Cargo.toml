@@ -1,5 +1,6 @@
 [package]
 name = "flintnsteel_derive"
+description = "Proc macros for flintnsteel"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
