@@ -924,7 +924,7 @@ impl<'a, T> Vec<'a, T> {
             let to_drop = self.len() - len;
             // Safety: our pointer is nonnull, valid, aligned (because `Arena` guarantees alignment) and
             // elements in `self.len..self.len + to_drop` range are initialized
-            let truncated_slice = from_raw_parts_mut(self.ptr.as_ptr().add(self.len()), to_drop);
+            let truncated_slice = from_raw_parts_mut(self.ptr.as_ptr().add(len), to_drop);
 
             // Safety: `self.len..len` elements are initialized and we have an exclusive reference to `self`
             drop_in_place(truncated_slice);
@@ -1359,6 +1359,7 @@ impl<'a, T> Vec<'a, T> {
                 // This must be done before dropping `curr` so if the `Drop` implementation panics,
                 // we won't do a double drop
                 guard.read += 1;
+                unsafe { drop_in_place(curr) };
             } else {
                 unsafe {
                     // Safety: we increment `guard.write` up to `guard.original_len`
@@ -2217,6 +2218,8 @@ impl<'a, T> IntoIterator for Vec<'a, T> {
                 ptr.add(len) as *const T
             }
         };
+
+        forget(self);
 
         IntoIter {
             _phantom: PhantomData,

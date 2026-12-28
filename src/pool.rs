@@ -289,9 +289,9 @@ impl<T> Stack<T> {
         self.ptr = non_null;
 
         // Safety: `non_null` points to an allocation with size of `new_cap`
-        // and `bytes_len` is less or equal to `new_cap`
+        // and `bytes_len` is less or equal to `new_cap * size_of::<T>()`
         unsafe {
-            self.cursor = non_null.add(bytes_len);
+            self.cursor = non_null.byte_add(bytes_len);
             self.end = non_null.add(new_cap);
         }
 

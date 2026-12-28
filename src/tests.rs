@@ -1,29 +1,118 @@
-#![allow(clippy::bool_assert_comparison)]
-
 use core::f32::consts::PI;
 use core::alloc::Layout;
+use core::cell::Cell;
 
 use crate::boxed::Box;
 use crate::pool::Stack;
-use crate::Arena;
+use crate::{Arena, ArenaPool};
 
 #[test]
-fn boxed_drop() {
-    static mut DROPPED: bool = false;
+fn rc_in_last_chunk_reset() {
+    let mut arena = Arena::new();
+    let rc = arena.alloc_rc(0x1111_u64);
+    let clone = rc.clone();
 
-    struct Droppable;
+    arena.reset();
+    for _ in 0..100 {
+        arena.alloc(0x2222_u64);
+    }
 
-    impl Drop for Droppable {
+    assert_eq!(*rc, 0x1111);
+    drop(rc);
+    drop(arena);
+    assert_eq!(*clone, 0x1111);
+}
+
+#[test]
+fn rc_reset_chunks() {
+    let mut arena = Arena::new();
+    let rc = arena.alloc_slice_copied_rc(&[1_u64, 2, 3]);
+    let first_chunk = arena.size();
+
+    arena.alloc_slice_with(|_| 0_u8, 64 * 1024);
+    assert!(arena.size() > first_chunk + 64 * 1024);
+
+    arena.reset();
+    arena.alloc_slice_with(|_| 0xFF_u8, 32 * 1024);
+    assert_eq!(&*rc, &[1, 2, 3]);
+
+    drop(arena);
+    assert_eq!(&*rc, &[1, 2, 3]);
+}
+
+#[test]
+fn pool_grow() {
+    let pool = ArenaPool::new(1);
+
+    // This test was added after UB caused by `T` pointer add by `T * size_of::<T>()`
+    // elements (byte offset)
+
+    let guards: Vec<_> = (0..8).map(|_| pool.get_or_insert()).collect();
+    assert!(pool.get().is_none());
+    drop(guards);
+
+    let guards: Vec<_> = core::iter::from_fn(|| pool.get()).collect();
+    assert_eq!(guards.len(), 8);
+    for (i, arena) in guards.iter().enumerate() {
+        assert_eq!(*arena.alloc(i), i);
+    }
+}
+
+#[test]
+fn pool_reuse_keeps_refcount() {
+    let pool = ArenaPool::new(1);
+    let rc = pool.get().unwrap().alloc_str_copied_rc("first user");
+
+    let arena = pool.get().unwrap();
+    arena.alloc_str_copied("second user");
+
+    assert_eq!(&*rc, "first user");
+}
+
+#[test]
+fn arena_boxed_slice_drop_elements_once() {
+    struct Counted<'c>(&'c Cell<u32>);
+    impl Clone for Counted<'_> {
+        fn clone(&self) -> Self {
+            Counted(self.0)
+        }
+    }
+    impl Drop for Counted<'_> {
         fn drop(&mut self) {
-            unsafe { DROPPED = true; }
+            self.0.set(self.0.get() + 1);
         }
     }
 
+    let drops = Cell::new(0);
+    let source = [Counted(&drops), Counted(&drops)];
     let arena = Arena::new();
-    let boxed = arena.alloc_boxed(Droppable);
+
+    let built = arena.alloc_slice_with_boxed(|_| Counted(&drops), 3);
+    let cloned = arena.alloc_slice_cloned_boxed(&source);
+    assert_eq!(drops.get(), 0);
+
+    drop(built);
+    assert_eq!(drops.get(), 3);
+    drop(cloned);
+    assert_eq!(drops.get(), 5);
+}
+
+#[test]
+fn boxed_drop() {
+    struct Droppable<'a>(&'a Cell<bool>);
+
+    impl<'a> Drop for Droppable<'a> {
+        fn drop(&mut self) {
+            self.0.set(true)
+        }
+    }
+
+    let drops = Cell::new(false);
+    let arena = Arena::new();
+    let boxed = arena.alloc_boxed(Droppable(&drops));
     drop(boxed);
 
-    assert!(unsafe { DROPPED });
+    assert!(drops.get());
 }
 
 #[test]
@@ -110,9 +199,9 @@ fn arena_slice_copied_different_types() {
     let slice = [true, false, true];
     let ptr = arena.alloc_slice_copied(&slice);
     assert_eq!(ptr.len(), 3);
-    assert_eq!(ptr[0], true);
-    assert_eq!(ptr[1], false);
-    assert_eq!(ptr[2], true);
+    assert!(ptr[0]);
+    assert!(!ptr[1]);
+    assert!(ptr[2]);
 }
 
 #[test]

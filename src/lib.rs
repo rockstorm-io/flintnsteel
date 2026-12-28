@@ -541,7 +541,6 @@ impl RawArena {
             return
         };
 
-        self.cursor_ptr.set(current_chunk_ptr.cast::<u8>());
         unsafe {
             // Safety: `current_chunk_ptr` is a valid `ChunkFooter` because it can be accessed
             // only within `RawArena` implementation
@@ -549,6 +548,13 @@ impl RawArena {
 
             // Safety: caller guarantees to prevent access to deallocated memory
             dealloc_chunk_list(footer.previous_chunk_ptr.replace(None));
+
+            if footer.refcount.get() == 0 {
+                self.cursor_ptr.set(current_chunk_ptr.cast::<u8>());
+            } else {
+                // The last chunk is occupied by Rc, so it can't be reused
+                *self = RawArena::new();
+            }
         }
     }
 }
@@ -1691,7 +1697,7 @@ impl Arena {
                 guard.increment();
             }
         }
-        drop(guard);
+        core::mem::forget(guard);
 
         Some(unsafe {
             // Safety: all values was initialized above
@@ -1821,7 +1827,7 @@ impl Arena {
                 guard.increment();
             }
         }
-        drop(guard);
+        core::mem::forget(guard);
 
         Some(unsafe {
             // Safety: all values was initialized above
