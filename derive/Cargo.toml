@@ -1,0 +1,14 @@
+[package]
+name = "flintnsteel_derive"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/rockstorm-io/flintnsteel"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "3.0.10", features = ["visit", "visit-mut"] }
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
