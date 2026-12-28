@@ -1,4 +1,5 @@
 /.idea
 /target
 /derive/target
+.DS_Store
 Cargo.lock
