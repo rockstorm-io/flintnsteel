@@ -13,8 +13,6 @@
 //! - [`Vec`] as a growable array backed by the arena and [`vec_in!`] macro as
 //!   an alternative to `vec!` (requires `vec` feature).
 //!
-//! A string type is planned to be added in the future.
-//!
 //! # Arena
 //!
 //! The [`Arena`] struct is the implementation of arena allocator. By itself,
@@ -22,11 +20,11 @@
 //! each containing refcount, link to the previous chunk and allocation
 //! metadata.
 //!
-//! Its API comes in three variants, called allocation flavors. Regular allocation
-//! simply returns a `&mut T`, types which implement [`Drop`] trait must be dropped
-//! manually. On the other hand, boxed allocations return [`Box`], which will drop the
-//! value when it gets dropped. Reference counted allocations return [`Rc`] which is
-//! identical to having a `&T` that can outlive the arena.
+//! Its API comes in three variants, called allocation flavors. Standalone allocations
+//! simply return `&mut T`, therefore types which implement [`Drop`] trait must be dropped
+//! manually. Boxed allocations return [`Box`], which will drop the value when it gets
+//! dropped. Reference counted allocations return [`Rc`] which is identical to
+//! having a `&T` that can outlive the arena.
 //!
 //! Allocation flavors are the main way of accomplishing the compromise, where
 //! more high-level features doesn't penetrate simpler ones. See [`Arena`]
@@ -95,6 +93,9 @@ mod tests;
 #[cfg(not(feature = "no_std"))]
 pub use pool::*;
 
+#[cfg(feature = "derive")]
+pub use flintnsteel_derive::*;
+
 /// Aligns `n` up to `align`.
 ///
 /// # Example
@@ -123,7 +124,7 @@ const fn align_to_checked(n: usize, align: usize) -> Option<usize> {
 ///
 /// # Example
 ///
-/// ```rust,compile_fail
+/// ```ignore
 /// use crate::align_to_unchecked;
 ///
 /// assert_eq!(
@@ -140,7 +141,7 @@ const unsafe fn align_to_unchecked(n: usize, align: usize) -> usize {
 ///
 /// # Example
 ///
-/// ```rust,compile_fail
+/// ```ignore
 /// use crate::align_down_with_provenance;
 ///
 /// assert_eq!(
@@ -748,19 +749,19 @@ pub(crate) fn panic_alloc() -> ! {
 /// But, unlike the [`Vec`], boxes and reference counters are unique: they are integrated
 /// within the arena's interface.
 ///
-/// Allocation flavors are basically answer the following question: `How do you want to interact
-/// with your allocation for a duration of its lifetime?`. Simple allocations like [`Arena::alloc`]
-/// return mutable reference to a type, reference counted allocations return autonomous [`Rc`]
-/// which you can pass freely, boxed allocations provide [`Drop`] implementation, but carry
-/// a reference to the arena.
+/// Allocation flavors are the answer to the question: `How do you want to interact with your
+/// allocation for a duration of its lifetime?`. Simple allocations like [`Arena::alloc`] return
+/// mutable reference to a type, reference counted allocations return autonomous [`Rc`] which can be
+/// passed freely, [`Box`] allocations provide [`Drop`] implementation and [`CloneIn`] type intervention,
+/// but carry a reference to the arena.
 ///
 /// # Drop
 ///
 /// Allocating types which rely on [`Drop`] implementation will result in a memory leak
 /// because the arena does not track each allocation.
 ///
-/// It's recommended either dropping allocations manually, or using allocation methods
-/// which return [`Box`]
+/// It's recommended either to drop allocations manually, or using allocation methods
+/// that return [`Box`]
 ///
 /// Example:
 ///
@@ -786,9 +787,11 @@ pub(crate) fn panic_alloc() -> ! {
 ///
 /// The primary allocation methods come in two variants: panicking and non-panicking.
 ///
-/// When `allocator_api` or `allocator-api2` features enabled, [`Arena`] will get
+/// When `allocator_api` or `allocator-api2` features are enabled, [`Arena`] will get
 /// `Allocator` trait implementation, exposing `shrink` and `grow` methods alongside
-/// the standarlone allocation interface
+/// the main allocation interface
+/// 
+/// [`CloneIn`]: boxed::CloneIn
 #[repr(transparent)]
 #[derive(Debug)]
 pub struct Arena {
@@ -1071,6 +1074,54 @@ impl Arena {
         })
     }
 
+    /// Allocated a copy of `str`, padded with `pad` to reach `size` length, using [`Arena::try_alloc_slice_padded`].
+    ///
+    /// Returns `str` as-is if `size <= str.len()`.
+    ///
+    /// # Panics
+    ///
+    /// If the global allocator failed to allocate enough memory or `pad < 0`, i.e. not ASCII.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use flintnsteel::Arena;
+    ///
+    /// let arena = Arena::new();
+    /// let padded = arena.alloc_str_copied_padded("Waa", b'a' as i8, 14);
+    ///
+    /// assert_eq!(&*padded, "Waaaaaaaaaaaaa")
+    /// ```
+    pub fn alloc_str_copied_padded(&self, str: &str, pad: i8, size: usize) -> &mut str {
+        unwrap_alloc(self.try_alloc_str_copied_padded(str, pad, size))
+    }
+
+    /// Attempts to create padded copy of `str` using [`Arena::try_alloc_slice_padded`], keeping
+    /// UTF-8 validity.
+    ///
+    /// Returns `str` as-is if `size <= str.len()`.
+    ///
+    /// # Panics
+    ///
+    /// If `pad < 0`, i.e. not an ASCII character
+    #[allow(clippy::mut_from_ref)]
+    pub fn try_alloc_str_copied_padded(&self, str: &str, pad: i8, size: usize) -> Option<&mut str> {
+        assert!(pad >= 0, "pad must be ASCII");
+
+        if size <= str.len() {
+            return self.try_alloc_str_copied(str)
+        }
+
+        let padded = self.try_alloc_slice_padded(str.as_bytes(), pad as u8, size)?;
+        let str = unsafe {
+            // Safety: `pad < 0` so its ASCII and `str` is a valid UTF-8. We've checked `size > str.len()`
+            // so truncation is not possible
+            from_utf8_unchecked_mut(padded)
+        };
+
+        Some(str)
+    }
+
     /// Allocates `T` received from `f` closure inside this [`Arena`].
     ///
     /// # Panics
@@ -1187,6 +1238,87 @@ impl Arena {
         Some(unsafe {
             // Safety: the data initialized above
             from_raw_parts_mut(ptr.as_ptr(), len)
+        })
+    }
+
+    /// Clone elements from `slice` using [`Clone`] implementation of `T` into an array of `size`
+    /// elements, initializing any remaining capacity with `pad`.
+    ///
+    /// If `size < slice.len()`, only the first `..size` elements are cloned.
+    ///
+    /// To pad a UTF-8 string while keeping `str` type, use [`Arena::alloc_str_copied_padded`].
+    ///
+    /// # Panics
+    ///
+    /// If the global allocator failed to allocate enough memory.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use flintnsteel::Arena;
+    ///
+    /// let arena = Arena::new();
+    ///
+    /// let slice = [1, 2, 3, 4, 5];
+    /// let padded = arena.alloc_slice_padded(&slice, 0, 7);
+    ///
+    /// assert_eq!(&padded, &[1, 2, 3, 4, 5, 0, 0])
+    /// ```
+    ///
+    /// Allocating smaller array, thus truncating the slice:
+    ///
+    /// ```
+    /// use flintnsteel::Arena;
+    ///
+    /// let arena = Arena::new();
+    ///
+    /// let slice = b"12345";
+    /// let truncated = arena.alloc_slice_padded(slice, 0, 3);
+    ///
+    /// assert_eq!(truncated, b"123");
+    /// ```
+    pub fn alloc_slice_padded<T: Clone>(&self, slice: &[T], pad: T, size: usize) -> &mut [T] {
+        unwrap_alloc(self.try_alloc_slice_padded(slice, pad, size))
+    }
+
+    /// Attempts to allocate slice of `size` length, cloning `slice` into it and filling
+    /// any excess capacity with `pad`. Returns `None` if allocation failed.
+    ///
+    /// See example in [`Arena::alloc_slice_padded`]
+    #[allow(clippy::mut_from_ref)]
+    pub fn try_alloc_slice_padded<T: Clone>(&self, slice: &[T], pad: T, size: usize) -> Option<&mut [T]> {
+        let layout = Layout::array::<T>(size).ok()?;
+        let ptr = self.try_alloc_layout(layout)?.cast::<T>();
+
+        let n = slice.len();
+        let min = size.min(n);
+
+        for (i, v) in slice.iter().take(min).enumerate() {
+            unsafe {
+                // Safety: the iterator is restricted up to `min` elements, so `i` can not
+                // increment more than `size`
+                ptr.add(i).write(v.clone());
+            }
+        }
+
+        if size > n {
+            let trail = size - 1;
+            let mut i = n;
+            while i < trail {
+                unsafe {
+                    // Safety: `i` is within `n..size - 1`. The subtraction can not overflow
+                    // because `min > n`, `size == 0` will not trigger this code
+                    ptr.add(i).write(pad.clone());
+                }
+                i += 1;
+            }
+
+            // Safety: `ptr` is allocated for `size` elements
+            unsafe { ptr.add(i).write(pad) };
+        }
+
+        Some(unsafe {
+            from_raw_parts_mut(ptr.as_ptr(), size)
         })
     }
 
@@ -1438,6 +1570,29 @@ impl Arena {
         F: FnMut(usize) -> T,
     {
         let ptr = NonNull::from_mut(self.try_alloc_slice_with(f, len)?);
+
+        Some(unsafe {
+            // Safety: we've just allocated `ptr`
+            Rc::new_unchecked(ptr, self.alloc.get_chunk_ptr())
+        })
+    }
+
+    /// Creates a reference-counted array of `size` length, cloning elements from `slice`
+    /// using [`Clone`] implementation and initializing any remaining capacity with `pad`.
+    ///
+    /// See example in [`Arena::alloc_slice_padded`] method.
+    ///
+    /// # Panics
+    ///
+    /// If the global allocator failed to allocate enough memory
+    pub fn alloc_slice_padded_with_rc<T: Clone>(&self, slice: &[T], pad: T, size: usize) -> Rc<[T]> {
+        unwrap_alloc(self.try_alloc_slice_padded_with_rc(slice, pad, size))
+    }
+
+    /// Attempts to allocate reference-counted slice of `size` length, cloning `slice` into it
+    /// and filling any excess capacity with `pad`. Returns `None` if allocation failed
+    pub fn try_alloc_slice_padded_with_rc<T: Clone>(&self, slice: &[T], pad: T, size: usize) -> Option<Rc<[T]>> {
+        let ptr = NonNull::from_mut(self.try_alloc_slice_padded(slice, pad, size)?);
 
         Some(unsafe {
             // Safety: we've just allocated `ptr`
@@ -1707,7 +1862,7 @@ impl Arena {
     /// # Safety
     ///
     /// Both `ptr` and `layout` must correspond to a valid allocation acquired from this arena
-    /// and the data must not be accessed after this call. Violation of this requirements
+    /// and the data must not be accessed after this call. Violation of these requirements
     /// will either produce UB or corrupt the arena.
     ///
     /// # Example

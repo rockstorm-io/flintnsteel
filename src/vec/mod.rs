@@ -15,14 +15,18 @@ use crate::vec::into_iter::IntoIter;
 use crate::vec::splice::Splice;
 use crate::vec::drain::Drain;
 use crate::{Arena, panic_alloc};
-use crate::boxed::Box;
+use crate::boxed::{Box, CloneIn};
 
 pub mod into_iter;
 pub mod splice;
 pub mod drain;
 
 // We don't have a separate test module because doctests fulfill this requirement.
-// The `Vec` was rewritten based on stdlib 1.95.0 API and implementation
+// `Vec` was rewritten based on stdlib 1.95.0 API and implementation
+
+// TODO: since the time this vector was implemented, a lot of changes and optimizations have been \
+// TODO: made into std. I think complex methods like drain/splice should be removed and instead \
+// TODO: Vec would have only simple methods
 
 /// Creates a [`Vec`] containing the arguments.
 ///
@@ -2243,6 +2247,19 @@ impl<'a, T> IntoIterator for &'a mut Vec<'a, T> {
 impl<'a, T: Clone> Clone for Vec<'a, T> {
     fn clone(&self) -> Self {
         Vec::from_slice_in(self, self.arena)
+    }
+}
+
+impl<'a, T: CloneIn<'a>> CloneIn<'a> for Vec<'_, T> {
+    type Cloned = Vec<'a, T::Cloned>;
+    
+    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
+        let mut new = Vec::with_capacity_in(self.len(), arena);
+        for item in self {
+            new.push(item.clone_in(arena));
+        }
+        
+        new
     }
 }
 

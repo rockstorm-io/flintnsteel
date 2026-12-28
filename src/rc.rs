@@ -7,7 +7,8 @@ use core::ptr::NonNull;
 use core::ops::Deref;
 use core::pin::Pin;
 
-use crate::ChunkFooter;
+use crate::{Arena, ChunkFooter};
+use crate::boxed::CloneIn;
 
 /// An immutable reference counted autonomous allocation.
 ///
@@ -93,7 +94,7 @@ use crate::ChunkFooter;
 /// This type is a merge of both cases
 ///
 /// [`DerefMut`]: core::ops::DerefMut
-/// [`Arena`]: crate::Arena
+/// [`Arena`]: Arena
 pub struct Rc<T: ?Sized> {
     ptr: NonNull<T>,
     origin: Option<NonNull<ChunkFooter>>,
@@ -272,6 +273,15 @@ impl<T: ?Sized> Clone for Rc<T> {
             // and the new `Rc` will increment refcount for itself
             Rc::new_unchecked(self.ptr, self.origin)
         }
+    }
+}
+
+impl<'a, T: ?Sized + 'a> CloneIn<'a> for Rc<T> {
+    type Cloned = Self;
+
+    #[inline]
+    fn clone_in(&self, _arena: &'a Arena) -> Self::Cloned {
+        self.clone()
     }
 }
 

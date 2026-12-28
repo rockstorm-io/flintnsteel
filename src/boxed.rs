@@ -5,19 +5,20 @@ use core::fmt::{Debug, Display};
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
+use core::cell::RefCell;
 use core::cmp::Ordering;
 use core::alloc::Layout;
 use core::mem::forget;
-use core::pin::Pin;
 
 use crate::Arena;
 
-// TODO: How to implement From<Box<'a, T>> for &'a mut T? We either can not implement \
-// TODO: Into<&'a mut T> due to conficting implementation, or the generic isn't covered by another type
-
 /// A trait that allows explicit creation of duplicate value inside an [`Arena`].
 ///
-/// See [`Clone`] documentation for more.
+/// Implementations are not obligatory to return pointers to the values. Container types
+/// will usually clone values bound to the allocator lifetime and return stack-allocated `Self`.
+///
+/// Additionally, `CloneIn` trait implementation can be the same as `Clone`, which is
+/// the case for all integer types.
 ///
 /// # Example
 ///
@@ -34,7 +35,58 @@ use crate::Arena;
 ///
 /// assert_eq!(*cloned, [5, 5, 5, 5, 5]);
 /// ```
+///
+/// If `derive` feature present, the crate exports `CloneIn` derive macro from `flintnsteel_derive`,
+/// which is usually the pick for container types implementations:
+///
+/// ```
+/// use flintnsteel::boxed::{Box, CloneIn};
+/// use flintnsteel::{CloneIn, Arena};
+///
+/// #[derive(CloneIn)]
+/// struct Car<'a> {
+///     model: Box<'a, str>,
+///     series: u64,
+/// }
+///
+/// let arena = Arena::new();
+/// let car = Car { model: arena.alloc_str_copied_boxed("Vapid"), series: 2 };
+///
+/// // The cloned value is placed at the stack
+/// let cloned = car.clone_in(&arena);
+///
+/// assert_eq!(&cloned.model, &car.model);
+/// assert_eq!(&cloned.series, &car.series);
+/// ```
+///
+/// To clone mutable or arena-allocated type, use [`Box`] to wrap the value.
+///
+/// The example above uses the same approach because for a direct `&mut` allocation derive macro
+/// would generate call to `&mut str`, which does not have `CloneIn` implementation.
+///
+/// ```
+/// use flintnsteel::boxed::{Box, CloneIn};
+/// use flintnsteel::{Arena, CloneIn};
+///
+/// #[derive(CloneIn)]
+/// struct StackArray(#[clone] [u8; 256]);
+///
+/// let arena = Arena::new();
+/// let value = arena.alloc_boxed(StackArray([0; 256]));
+///
+/// assert_eq!(
+///     &value.clone_in(&arena).0,
+///     &value.0
+/// );
+/// ```
+///
+/// [`Clone`]: core::clone::Clone
+/// [`Box`]: crate::boxed::Box
 pub trait CloneIn<'a> {
+    /// Cloned value type.
+    ///
+    /// Must be `Self` with `'a` allocator lifetime. Arena-allocated types (`&str`, `&[T]`)
+    /// return `&'a mut`
     type Cloned: 'a;
 
     /// Allocate a span of memory inside `arena` and copy a duplicate of `self` into it.
@@ -46,71 +98,26 @@ pub trait CloneIn<'a> {
     /// use flintnsteel::boxed::CloneIn;
     ///
     /// let arena = Arena::new();
-    /// let string = arena.alloc_str_copied("C'mon");
+    /// let str = arena.alloc_str_copied("C'mon");
     ///
-    /// let _ = string.clone_in(&arena);
+    /// let _ = (&*str).clone_in(&arena);
     /// ```
     fn clone_in(&self, arena: &'a Arena) -> Self::Cloned;
 }
 
-impl<'a, T> CloneIn<'a> for Box<'a, T>
+impl<'a, T> CloneIn<'a> for &[T]
 where
-    T: Clone + 'a,
+    T: CloneIn<'a>,
 {
-    type Cloned = Box<'a, T>;
+    type Cloned = &'a mut [T::Cloned];
 
     #[inline]
     fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
-        arena.alloc_boxed((*self).clone())
+        arena.alloc_slice_with(|i| self[i].clone_in(arena), self.len())
     }
 }
 
-impl<'a, T> CloneIn<'a> for Box<'a, [T]>
-where
-    T: Clone + 'a,
-{
-    type Cloned = Box<'a, [T]>;
-
-    #[inline]
-    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
-        arena.alloc_slice_cloned_boxed(self)
-    }
-}
-
-impl<'a> CloneIn<'a> for Box<'a, str> {
-    type Cloned = Box<'a, str>;
-
-    #[inline]
-    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
-        arena.alloc_str_copied_boxed(self)
-    }
-}
-
-impl<'a, T> CloneIn<'a> for T
-where
-    T: Clone + 'a,
-{
-    type Cloned = &'a mut T;
-
-    #[inline]
-    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
-        arena.alloc((*self).clone())
-    }
-}
-
-impl<'a, T> CloneIn<'a> for [T]
-where
-    T: Clone + 'a,
-{
-    type Cloned = &'a mut [T];
-
-    #[inline]
-    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
-        arena.alloc_slice_cloned(self)
-    }
-}
-
-impl<'a> CloneIn<'a> for str {
+impl<'a> CloneIn<'a> for &str {
     type Cloned = &'a mut str;
 
     #[inline]
@@ -119,11 +126,93 @@ impl<'a> CloneIn<'a> for str {
     }
 }
 
+impl<'a, T> CloneIn<'a> for Option<T>
+where
+    T: CloneIn<'a>,
+{
+    type Cloned = Option<T::Cloned>;
+
+    #[inline]
+    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
+        self.as_ref().map(|v| v.clone_in(arena))
+    }
+}
+
+impl<'a, T, E> CloneIn<'a> for Result<T, E>
+where
+    T: CloneIn<'a>,
+    E: CloneIn<'a>,
+{
+    type Cloned = Result<T::Cloned, E::Cloned>;
+
+    #[inline]
+    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
+        match self {
+            Ok(v) => Ok(v.clone_in(arena)),
+            Err(e) => Err(e.clone_in(arena)),
+        }
+    }
+}
+
+impl<'a, T> CloneIn<'a> for RefCell<T>
+where
+    T: CloneIn<'a>,
+{
+    type Cloned = RefCell<T::Cloned>;
+
+    #[inline]
+    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
+        RefCell::new(self.borrow().clone_in(arena))
+    }
+}
+
+macro_rules! copy_clone_in {
+    ($($ty:ty),*) => {
+        $(
+            impl<'a> CloneIn<'a> for $ty {
+                type Cloned = Self;
+
+                #[inline(always)]
+                fn clone_in(&self, _arena: &'a Arena) -> Self::Cloned {
+                    *self
+                }
+            }
+        )*
+    };
+}
+
+copy_clone_in!(u8, i8, u16, i16, u32, i32, u64, i64, u128, i128, f32, f64, usize, bool, char);
+
+macro_rules! tuple_clone_in {
+    ($(($($ty:ident $idx:tt),+))*) => {
+        $(
+            impl<'a, $($ty: CloneIn<'a>),+> CloneIn<'a> for ($($ty,)+) {
+                type Cloned = ($($ty::Cloned,)+);
+
+                fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
+                    ($(self.$idx.clone_in(arena),)+)
+                }
+            }
+        )*
+    }
+}
+
+tuple_clone_in! {
+    (A 0)
+    (A 0, B 1)
+    (A 0, B 1, C 2)
+    (A 0, B 1, C 2, D 3)
+    (A 0, B 1, C 2, D 3, E 4)
+    (A 0, B 1, C 2, D 3, E 4, F 5)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7)
+    (A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7, I 8)
+}
+
 /// A wrapper on top of some arena allocation, providing [`Drop`] implementation.
 ///
-/// That's all! Box owns its allocation, calls drop on its value. You also can
-/// pin a [`Box`] using [`Box::pin`] method. Unboxing a box will turn it back
-/// to a reference to the allocation.
+/// That's all! Box owns its allocation, calls drop on its value. Unboxing a box will turn it back
+/// to a reference to the allocation. Wrapping `&mut T` will allow calling [`CloneIn`] via deref to `&T`.
 ///
 /// # Examples
 ///
@@ -182,6 +271,9 @@ impl<'a, T: ?Sized> Box<'a, T> {
 
     /// Constructs a new [`Box`] from `ptr` pointing to an allocation.
     ///
+    /// The value will be dropped when box is dropped. If the pointer within range
+    /// of an arena allocator, calling [`Box::dealloc_in`] will free the memory.
+    ///
     /// # Safety
     ///
     /// - `ptr` must be valid `T`.
@@ -195,18 +287,22 @@ impl<'a, T: ?Sized> Box<'a, T> {
         }
     }
 
-    /// Creates a new [`Box`] from a mutable reference.
+    /// Takes ownership of the value behind a mutable reference.
     ///
-    /// The reference is not strictly supposed to point to an allocation inside
-    /// an [`Arena`]. If you use this method with a reference to, for example,
-    /// stack variable, the box will just be wrapper calling [`Drop`] implementation
-    /// of that variable
+    /// # Safety
+    ///
+    /// - after this method called, the reference must not be reborrowed and the value
+    ///   must be accessed only though [`Box`].
+    ///
+    /// This applies even for outliving value, because [`Box::dealloc_in`] can free the memory
+    /// or the value might get dropped when the lifetime ends
     #[inline]
-    pub const fn from_mut(reference: &'a mut T) -> Self {
+    pub const unsafe fn from_mut(reference: &'a mut T) -> Self {
         unsafe {
             // Safety: the reference we got is guaranteed by the borrow checker to be unique,
             // therefore we can safely create a `Box` from it and the `'a` lifetime will
-            // prevent any coexisting borrows
+            // prevent any coexisting borrows.
+            // The value won't be dropped because const assert enforces that
             Self::from_raw(NonNull::from_mut(reference))
         }
     }
@@ -280,22 +376,6 @@ impl<'a, T: ?Sized> Box<'a, T> {
             // of the arena's chunk are unique, so if `arena` is not the actual
             // origin of this `Box`, the check will simply return early
             arena.dealloc(ptr, layout);
-        }
-    }
-
-    /// Pins `this`, creating a new [`Pin`].
-    ///
-    /// [`Box`] owns its allocation, and the `'a` lifetime blocks arena
-    /// from dropping itself until `this` have been dropped
-    #[inline]
-    pub const fn pin(this: Self) -> Pin<Box<'a, T>>
-    where
-        T: 'a,
-    {
-        unsafe {
-            // Safety: `Box<T>` owns its value, and arena guarantees it to live for an entire
-            // duration of 'a lifetime
-            Pin::new_unchecked(this)
         }
     }
 
@@ -391,13 +471,6 @@ impl<'a, T: ?Sized + 'a> BorrowMut<T> for Box<'a, T> {
     }
 }
 
-impl<'a, T: ?Sized> From<&'a mut T> for Box<'a, T> {
-    #[inline]
-    fn from(value: &'a mut T) -> Self {
-        Box::from_mut(value)
-    }
-}
-
 impl<'a, T> From<Box<'a, [T]>> for &'a mut [T] {
     #[inline]
     fn from(value: Box<'a, [T]>) -> Self {
@@ -423,6 +496,39 @@ impl<T: ?Sized + Debug> Debug for Box<'_, T> {
     #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         self.deref().fmt(f)
+    }
+}
+
+impl<'a, T> CloneIn<'a> for Box<'_, T>
+where
+    T: CloneIn<'a> + ?Sized,
+{
+    type Cloned = Box<'a, T::Cloned>;
+
+    #[inline]
+    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
+        arena.alloc_boxed((**self).clone_in(arena))
+    }
+}
+
+impl<'a, T> CloneIn<'a> for Box<'_, [T]>
+where
+    T: CloneIn<'a>,
+{
+    type Cloned = Box<'a, [T::Cloned]>;
+
+    #[inline]
+    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
+        arena.alloc_slice_with_boxed(|i| self[i].clone_in(arena), self.len())
+    }
+}
+
+impl<'a> CloneIn<'a> for Box<'_, str> {
+    type Cloned = Box<'a, str>;
+
+    #[inline]
+    fn clone_in(&self, arena: &'a Arena) -> Self::Cloned {
+        arena.alloc_str_copied_boxed(self)
     }
 }
 

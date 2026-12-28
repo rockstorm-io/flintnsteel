@@ -3,11 +3,12 @@
 use core::f32::consts::PI;
 use core::alloc::Layout;
 
+use crate::boxed::Box;
 use crate::pool::Stack;
 use crate::Arena;
 
 #[test]
-fn boxed() {
+fn boxed_drop() {
     static mut DROPPED: bool = false;
 
     struct Droppable;
@@ -23,6 +24,20 @@ fn boxed() {
     drop(boxed);
 
     assert!(unsafe { DROPPED });
+}
+
+#[test]
+fn boxed_from_mut() {
+    let arena = Arena::new();
+    let raw = arena.alloc(0);
+
+    let mut boxed = unsafe { Box::from_mut(raw) };
+    assert_eq!(*boxed, 0);
+    *boxed += 1;
+    assert_eq!(*boxed, 1);
+    drop(boxed);
+
+    assert_eq!(*raw, 1);
 }
 
 #[test]
