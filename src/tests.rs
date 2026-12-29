@@ -321,6 +321,12 @@ fn arena_layout_size_0() {
 }
 
 #[test]
+#[should_panic]
+fn arena_try_usize_capacity() {
+    Arena::with_capacity(usize::MAX);
+}
+
+#[test]
 fn arena_reset_multiple() {
     let mut arena = Arena::new();
     arena.alloc_slice_with(|_| 0, 1024);

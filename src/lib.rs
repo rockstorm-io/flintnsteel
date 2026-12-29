@@ -325,7 +325,13 @@ impl RawArena {
     ///
     /// Returns `None` if the global allocator failed to allocate enough memory
     fn try_with_capacity(capacity: usize) -> Option<Self> {
+        if capacity >= isize::MAX as usize {
+            return None;
+        }
+
         let (chunk_ptr, start_ptr) = unsafe {
+            // Safety: `capacity` is checked to be less than `isize::MAX`. 1 is a power ot two,
+            // and None is a valid chunk ptr
             new_chunk(capacity, 1, None)?
         };
 
@@ -495,12 +501,13 @@ impl RawArena {
         let delta = old_size - new_size;
         
         if cursor_ptr == ptr && delta >= old_size.div_ceil(2) {
-            let new_ptr = unsafe { self.cursor_ptr.get().add(delta) };
+            let new_ptr = unsafe { cursor_ptr.add(delta) };
             unsafe {
                 // Safety: ranges do not overlap because we checked `delta` to be
                 // at least 2 times smaller than `old_size`
                 new_ptr.copy_from_nonoverlapping(ptr, new_size);
             }
+            self.cursor_ptr.set(new_ptr);
             return Some(new_ptr);
         }
         Some(ptr)
@@ -565,6 +572,8 @@ impl Drop for RawArena {
 ///
 /// - `align` must be a power of two.
 ///
+/// - `size` must be less than `isize::MAX`.
+///
 /// - `current_chunk_ptr` must point to a valid chunk
 unsafe fn new_chunk(size: usize, align: usize, current_chunk_ptr: Option<NonNull<ChunkFooter>>) -> Option<(NonNull<ChunkFooter>, NonNull<u8>)> {
     debug_assert!(align.is_power_of_two());
@@ -577,9 +586,8 @@ unsafe fn new_chunk(size: usize, align: usize, current_chunk_ptr: Option<NonNull
     let size_aligned = unsafe {
         // Safety:
         // - `align` is required to be a valid alignment.
-        // - caller guarantees `size` to be less or equal to `isize::MAX`, so rounding
-        //   to `align` which checked to be also less or equal to `isize::MAX` can not
-        //   overflow
+        // - caller guarantees `size` to be less than `isize::MAX`, so rounding up to `align`
+        //   which checked to be also less or equal to `isize::MAX` can not overflow
         align_to_unchecked(size, align)
     };
 
