@@ -25,9 +25,8 @@ pub mod drain;
 // We don't have a separate test module because doctests fulfill this requirement.
 // `Vec` was rewritten based on stdlib 1.95.0 API and implementation
 
-// TODO: since the time this vector was implemented, a lot of changes and optimizations have been \
-// TODO: made into std. I think complex methods like drain/splice should be removed and instead \
-// TODO: Vec would have only simple methods
+// TODO: since the time this vector was implemented, a lot of changes and optimizations have been
+// TODO: made into std. Rust 1.100 stabilized Allocator trait, so this vector should probably be removed
 
 /// Creates a [`Vec`] containing the arguments.
 ///
@@ -321,7 +320,7 @@ impl<'a, T> Vec<'a, T> {
     /// or `capacity` exceeds `isize::MAX`
     #[inline]
     pub fn try_with_capacity_in(capacity: usize, arena: &'a Arena) -> Result<Self, AllocError> {
-        if capacity == 0 {
+        if T::IS_ZST || capacity == 0 {
             Ok(Self::new_in(arena))
         } else {
             Self::try_alloc_in(capacity, arena).ok_or(AllocError)
@@ -779,7 +778,7 @@ impl<'a, T> Vec<'a, T> {
     /// Returns `Err` if the arena allocator failed to shrink the allocation
     #[inline]
     pub fn try_shrink_to(&mut self, capacity: usize) -> Result<(), AllocError> {
-        if self.capacity() > capacity {
+        if !T::IS_ZST && self.capacity() > capacity {
             unsafe {
                 // Safety: we checked `capacity` to be less than `self.cap` and `self.len`
                 // can't be greater than `self.cap`
@@ -824,7 +823,7 @@ impl<'a, T> Vec<'a, T> {
     /// Returns `Err` if the arena allocator failed to shrink the allocation
     #[inline]
     pub fn try_shrink_to_fit(&mut self) -> Result<(), AllocError> {
-        if self.capacity() > self.len() {
+        if !T::IS_ZST && self.capacity() > self.len() {
             unsafe {
                 // Safety: `self.len` is always less or equal to `self.cap`
                 self.try_shrink_unchecked(self.len())
@@ -1957,11 +1956,16 @@ impl<'a, T: Clone> Vec<'a, T> {
         }
 
         self.reserve(n);
-
-        for _ in 0..n.saturating_sub(1) {
-            self.push(value.clone());
+        for _ in 0..(n - 1) {
+            unsafe {
+                // Safety: we reserved `n` more additional capacity
+                self.push_unchecked(value.clone())
+            }
         }
-        self.push(value);
+        unsafe {
+            // Safety: the same as above; `..n - 1` elements have been pushed
+            self.push_unchecked(value)
+        }
     }
 }
 
@@ -2001,7 +2005,11 @@ impl<'a, T> Vec<'a, T> {
     /// of this [`Vec`], therefore we need to grow
     #[inline]
     const fn needs_to_grow(&self, additional: usize) -> bool {
-        additional > self.cap - self.len
+        if T::IS_ZST {
+            false
+        } else {
+            additional > self.capacity() - self.len
+        }
     }
 
     /// Calculates [`Layout`] of the allocation this [`Vec`] is currently owning.
@@ -2210,10 +2218,18 @@ where
 impl<'a, T> Extend<T> for Vec<'a, T> {
     #[inline]
     fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        let iterator = iter.into_iter();
-        let size_hint = iterator.size_hint();
+        let mut iterator = iter.into_iter();
+        let size_hint = iterator.size_hint().0;
 
-        self.reserve(size_hint.0);
+        self.reserve(size_hint);
+
+        for item in iterator.by_ref().take(size_hint) {
+            unsafe {
+                // Safety: we reserved `size_hint` capacity and `.take` stops the iterator
+                // when guaranteed capacity is reached
+                self.push_unchecked(item)
+            }
+        }
 
         for item in iterator {
             self.push(item);
@@ -2234,7 +2250,7 @@ impl<'a, T> IntoIterator for Vec<'a, T> {
         } else {
             unsafe {
                 // Safety: `Vec` guarantees `..len` to be initialized
-                ptr.add(len) as *const T
+                ptr.add(len)
             }
         };
 

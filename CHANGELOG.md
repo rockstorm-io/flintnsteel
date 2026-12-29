@@ -1,6 +1,6 @@
 # 0.2.1
 
-Major bug fixes and
+Major bug fixes and internal improvements
 
 # 0.2.0
 

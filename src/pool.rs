@@ -82,29 +82,6 @@ impl<T> Stack<T> {
         Self::try_with_capacity(capacity).expect("allocation failed")
     }
 
-    /// Reserves capacity for at least `n` more elements.
-    ///
-    /// # Panics
-    ///
-    /// If the global allocator failed to allocate enough capacity or `n` is greater
-    /// than `isize::MAX`, resulting in a layout error.
-    ///
-    /// # Example
-    ///
-    /// ```rust,compile_fail
-    /// use crate::pool::Stack;
-    ///
-    /// let mut stack = Stack::new();
-    /// assert_eq!(stack.cap(), 0);
-    ///
-    /// stack.reserve(3);
-    /// assert!(stack.cap() >= 3);
-    /// ```
-    #[allow(dead_code)]
-    pub fn reserve(&mut self, n: usize) {
-        self.try_reserve(n).expect("failed to reserve capacity")
-    }
-
     /// Pushes `value` to the end of this [`Stack`].
     ///
     /// See example in [`Stack`] documentation.
@@ -115,13 +92,13 @@ impl<T> Stack<T> {
     #[inline]
     pub fn push(&mut self, value: T) {
         if self.cursor == self.end {
-            // We don't want `try_reserve` to be inlined competely in a cold branch
+            // We don't want `try_reserve_one` to be inlined completely in a cold branch
             // so additional function used to wrap inlined `try_reserve`
             // optimized to add `element`
             #[inline(never)]
             #[cold]
             fn reserve<T>(stack: &mut Stack<T>) {
-                stack.try_reserve(1).expect("allocation failed");
+                stack.try_reserve_one().expect("allocation failed");
             }
 
             reserve(self);
@@ -251,22 +228,24 @@ impl<T> Stack<T> {
         })
     }
 
-    /// Attempts to reserve capacity to fit at least `n` more elements.
+    /// Attempts to reserve capacity for at least one more element.
     ///
     /// Returns `None` if either the global allocator failed to allocate enough
     /// capacity or `size_of::<T>() * new_cap` is greater than `isize::MAX`.
     ///
     /// The new capacity is amortized, i.e. it might be greater than `n`
     #[inline]
-    fn try_reserve(&mut self, n: usize) -> Option<()> {
-        let new_cap = max(self.cap() * 2, n);
-        if n == 0 {
+    fn try_reserve_one(&mut self) -> Option<()> {
+        if self.cap() == 0 {
+            *self = Self::try_with_capacity(1)?;
             return Some(());
         }
 
+        let new_cap = self.cap() * 2;
+
         let layout = Layout::array::<T>(new_cap).ok()?;
         let ptr = unsafe {
-            // Safety: `capacity` checked to be non-zero, therefore an array
+            // Safety: `self.cap()` checked to be non-zero, therefore an array
             // of non-ZST `T` can not be zero
             alloc(layout)
         };
@@ -297,7 +276,6 @@ impl<T> Stack<T> {
 
         Some(())
     }
-
 
     /// Deallocates an allocation owned by this [`Stack`].
     ///

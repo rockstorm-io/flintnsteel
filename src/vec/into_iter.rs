@@ -1,6 +1,6 @@
 use core::iter::FusedIterator;
 use core::marker::PhantomData;
-
+use std::ptr::{drop_in_place, slice_from_raw_parts_mut};
 use crate::vec::SizedTypeProperties;
 use crate::Arena;
 
@@ -13,8 +13,8 @@ use crate::Arena;
 /// 
 /// [`Vec::into_iter`]: crate::vec::Vec::into_iter
 pub struct IntoIter<'a, T> {
-    pub(crate) ptr: *const T,
-    pub(crate) end: *const T,
+    pub(crate) ptr: *mut T,
+    pub(crate) end: *mut T,
     pub(crate) _phantom: PhantomData<(T, &'a Arena)>
 }
 
@@ -92,6 +92,8 @@ impl<'a, T> FusedIterator for IntoIter<'a, T> {}
 
 impl<'a, T> Drop for IntoIter<'a, T> {
     fn drop(&mut self) {
-        self.for_each(drop);
+        unsafe {
+            drop_in_place(slice_from_raw_parts_mut(self.ptr, self.end.offset_from_unsigned(self.ptr)))
+        }
     }
 }

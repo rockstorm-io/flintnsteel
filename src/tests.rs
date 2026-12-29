@@ -521,12 +521,3 @@ fn stack_pop() {
     assert_eq!(stack.pop(), Some(0));
     assert_eq!(stack.pop(), Some(255));
 }
-
-#[test]
-fn stack_reserve() {
-    let mut stack = Stack::<u8>::new();
-    assert_eq!(stack.cap(), 0);
-    
-    stack.reserve(3);
-    assert_eq!(stack.cap(), 3);
-}

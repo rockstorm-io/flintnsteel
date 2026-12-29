@@ -113,6 +113,10 @@ fn impl_constructor(fields: &Fields) -> TokenStream {
 
 /// Implements body of `clone_in` method for an enum
 fn impl_enum(data: DataEnum) -> Result<TokenStream, Error> {
+    if data.variants.is_empty() {
+        return Ok(quote! { Self::Cloned });
+    }
+    
     let mut match_arms = Vec::with_capacity(data.variants.len());
     for variant in data.variants {
         let ident = &variant.ident;

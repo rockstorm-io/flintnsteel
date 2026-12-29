@@ -425,10 +425,23 @@ impl RawArena {
             minimum_size
         };
 
-        let (chunk_ptr, start_ptr) = unsafe {
+        let chunk = unsafe {
             // Safety: `Layout::align()` is guaranteed to return a `usize` which is a power of two
             // and `current_chunk_ptr` is a valid pointer to chunk
-            new_chunk(size, layout.align(), current_chunk_ptr)?
+            new_chunk(size, layout.align(), current_chunk_ptr)
+        };
+        
+        let (chunk_ptr, start_ptr) = match chunk {
+            Some(ok) => ok,
+            None => {
+                let size = (size / 2).max(minimum_size);
+                unsafe {
+                    // Safety: the same as above.
+                    // Note: if the first attempt used `minimum_size` and still failed, we assume
+                    // that it's an extremely rare case and the second attempt won't affect performance
+                    new_chunk(size, layout.align(), current_chunk_ptr)?
+                }
+            }
         };
 
         self.current_chunk_ptr.set(Some(chunk_ptr));
@@ -743,7 +756,6 @@ where
         from_raw_parts_mut(ptr.as_ptr(), slice.len())
     }
 }
-
 
 /// Clones `slice` into `ptr`, padding with `pad` to reach targeted size.
 ///
