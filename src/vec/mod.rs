@@ -9,13 +9,14 @@ use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::iter::IntoIterator;
 use core::alloc::Layout;
+use core::error::Error;
 use core::ptr::copy;
 
 use crate::vec::into_iter::IntoIter;
 use crate::vec::splice::Splice;
 use crate::vec::drain::Drain;
-use crate::{Arena, panic_alloc};
 use crate::boxed::{Box, CloneIn};
+use crate::{Arena, panic_alloc};
 
 pub mod into_iter;
 pub mod splice;
@@ -129,6 +130,8 @@ pub(crate) fn range<R: RangeBounds<usize>>(range: R, len: usize) -> Range {
         Bound::Unbounded => len,
     };
 
+    assert!(start <= end, "range start is greater than range end");
+
     Range { start, end }
 }
 
@@ -165,6 +168,8 @@ impl Display for AllocError {
         write!(f, "allocation failed")
     }
 }
+
+impl Error for AllocError {}
 
 /// A contiguous growable array, living inside an [`Arena`] allocator.
 ///
@@ -675,6 +680,7 @@ impl<'a, T> Vec<'a, T> {
             }
             reserve_try_grow(self, self.len() + additional)?;
         }
+
         Ok(())
     }
 
@@ -800,9 +806,9 @@ impl<'a, T> Vec<'a, T> {
     /// let mut vec = Vec::with_capacity_in(10, &arena);
     ///
     /// vec.extend([1, 2, 3]);
-    /// assert!(vec.capacity() >= 10);
+    /// assert!(vec.capacity() == 10);
     /// vec.shrink_to_fit();
-    /// assert!(vec.capacity() >= 3);
+    /// assert!(vec.capacity() == 3);
     /// ```
     #[inline]
     pub fn shrink_to_fit(&mut self) {
@@ -926,11 +932,11 @@ impl<'a, T> Vec<'a, T> {
             // elements in `self.len..self.len + to_drop` range are initialized
             let truncated_slice = from_raw_parts_mut(self.ptr.as_ptr().add(len), to_drop);
 
+            // Safety: `len` is less than `self.len()`
+            self.set_len(len);
+
             // Safety: `self.len..len` elements are initialized and we have an exclusive reference to `self`
             drop_in_place(truncated_slice);
-
-            // Safety: `self.len` is greater or equal to `len`
-            self.set_len(len);
         }
     }
 
@@ -1208,7 +1214,8 @@ impl<'a, T> Vec<'a, T> {
     {
         Splice {
             drain: self.drain(range),
-            replace_with: replace_with.into_iter()
+            replace_with: replace_with.into_iter(),
+            _phantom: Default::default(),
         }
     }
 
@@ -1516,7 +1523,7 @@ impl<'a, T> Vec<'a, T> {
                     // Safety: `prev_ptr` is incremented by `guard.write - 1`, which is always
                     // greater or equal to 1. The index will be either overwritten or the new
                     // length will prevent further access
-                    drop_in_place(prev_ptr);
+                    drop_in_place(curr_ptr);
                 } else {
                     let dst = start.add(guard.write);
 
@@ -1877,7 +1884,17 @@ impl<'a, T: Clone> Vec<'a, T> {
     /// ```
     #[inline]
     pub fn extend_from_slice(&mut self, other: &[T]) {
-        self.extend(other.iter().cloned())
+        if other.is_empty() {
+            return;
+        }
+
+        self.reserve(other.len());
+        for value in other {
+            unsafe {
+                // Safety: reserve guarantees at least `other.len()` available capacity
+                self.push_unchecked(value.clone())
+            };
+        }
     }
 
     /// Given a range `src`, clones a slice of elements in that range and appends it to the end.
@@ -1934,6 +1951,10 @@ impl<'a, T: Clone> Vec<'a, T> {
     /// ```
     #[inline]
     pub fn extend_with(&mut self, n: usize, value: T) {
+        if n == 0 {
+            return;
+        }
+
         self.reserve(n);
 
         for _ in 0..n.saturating_sub(1) {
@@ -2088,13 +2109,10 @@ impl<'a, T> Vec<'a, T> {
     unsafe fn try_shrink_unchecked(&mut self, new_cap: usize) -> Result<(), AllocError> {
         let ptr = unsafe {
             let old_layout = self.calculate_layout();
-            
-            // Safety: the current layout is already larger, so a smaller one
-            // can not overflow `isize::MAX` nor create an invalid `Layout`
-            let new_size = new_cap.unchecked_mul(T::SIZE);
-            let new_layout = Layout::from_size_align_unchecked(new_size, T::ALIGN);
+            let new_layout = Layout::array::<T>(new_cap).map_err(|_| AllocError)?;
 
-            // Safety: `old_layout` and `new_layout` both use the same generic
+            // Safety: `old_layout` and `new_layout` both use the same generic.
+            // Note: assert alignment because `Arena::shrink` checks it
             assert_unchecked(old_layout.align() == new_layout.align());
 
             // Safety: `self.ptr` is dangling only if `self.cap` is zero, but since caller guarantees
@@ -2211,7 +2229,7 @@ impl<'a, T> IntoIterator for Vec<'a, T> {
         let len = self.len();
         let ptr = self.as_mut_ptr();
         let end = if T::IS_ZST {
-            ptr.wrapping_byte_sub(len)
+            ptr.wrapping_byte_add(len)
         } else {
             unsafe {
                 // Safety: `Vec` guarantees `..len` to be initialized
@@ -2229,18 +2247,18 @@ impl<'a, T> IntoIterator for Vec<'a, T> {
     }
 }
 
-impl<'a, T> IntoIterator for &'a Vec<'a, T> {
-    type Item = &'a T;
-    type IntoIter = Iter<'a, T>;
+impl<'a, 'b, T> IntoIterator for &'b Vec<'a, T> {
+    type Item = &'b T;
+    type IntoIter = Iter<'b, T>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.as_slice().iter()
     }
 }
 
-impl<'a, T> IntoIterator for &'a mut Vec<'a, T> {
-    type Item = &'a mut T;
-    type IntoIter = IterMut<'a, T>;
+impl<'a, 'b, T> IntoIterator for &'b mut Vec<'a, T> {
+    type Item = &'b mut T;
+    type IntoIter = IterMut<'b, T>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.as_mut_slice().iter_mut()
@@ -2353,26 +2371,36 @@ impl<'a, T, I: SliceIndex<[T]>> IndexMut<I> for Vec<'a, T> {
     }
 }
 
-impl<'a, T: PartialEq> PartialEq for Vec<'a, T> {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        PartialEq::eq(&**self, &**other)
-    }
+/// Implements [`PartialEq`] for `$lhs` and `$rhs` via slice dereference
+macro_rules! impl_partial_eq {
+    ($($lhs:ty, $rhs:ty $(where { $($generics:tt)* })?;)*) => {
+        $(
+            impl<T: PartialEq<U>, U, $($($generics)*)?> PartialEq<$rhs> for $lhs {
+                #[inline]
+                fn eq(&self, other: &$rhs) -> bool {
+                    self[..] == other[..]
+                }
+            }
+        )*
+    };
+}
+
+impl_partial_eq! {
+    Vec<'_, T>, Vec<'_, U>;
+    Vec<'_, T>, [U];
+    Vec<'_, T>, &[U];
+    Vec<'_, T>, &mut [U];
+    Vec<'_, T>, [U; N] where { const N: usize };
+    Vec<'_, T>, &[U; N] where { const N: usize };
+    [T], Vec<'_, U>;
+    &[T], Vec<'_, U>;
+    &mut [T], Vec<'_, U>;
 }
 
 impl<'a, T: PartialOrd> PartialOrd for Vec<'a, T> {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         PartialOrd::partial_cmp(&**self, &**other)
-    }
-}
-
-impl<'a, T: Eq> Eq for Vec<'a, T> {}
-
-impl<'a, T: Ord> Ord for Vec<'a, T> {
-    #[inline]
-    fn cmp(&self, other: &Self) -> Ordering {
-        Ord::cmp(&**self, &**other)
     }
 }
 

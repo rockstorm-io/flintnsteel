@@ -25,6 +25,6 @@ fn main() {
     
     let rc = arena.alloc_slice_copied_rc(&[1, 2, 3, 4, 5]);
     drop(arena);
-    assert_eq!(rc, &[1, 2, 3, 4, 5]);
+    assert_eq!(&*rc, &[1, 2, 3, 4, 5]);
 }
 ```

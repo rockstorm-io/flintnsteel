@@ -1,3 +1,6 @@
+use core::marker::PhantomData;
+
+use crate::Arena;
 use crate::vec::drain::Drain;
 use crate::vec::{CollectIn, Vec};
 
@@ -10,6 +13,9 @@ where
 {
     pub(crate) drain: Drain<'a, T>,
     pub(crate) replace_with: I,
+
+    // !Send because Drop allocates memory inside the arena
+    pub(crate) _phantom: PhantomData<&'a Arena>,
 }
 
 impl<'a, T, I> Iterator for Splice<'a, T, I>

@@ -1,3 +1,7 @@
+# 0.2.1
+
+Major bug fixes and
+
 # 0.2.0
 
 Fix typos in documentation

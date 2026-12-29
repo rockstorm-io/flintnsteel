@@ -6,7 +6,10 @@ use crate::Arena;
 
 /// An iterator which moves out of vector.
 /// 
-/// This struct is created by [`Vec::into_iter`] method of [`IntoIterator`] trait
+/// This struct is created by [`Vec::into_iter`] method of [`IntoIterator`] trait.
+///
+/// Note that for ZST types `end` must be offset from `ptr` by length in byte count, not
+/// in `T` elements
 /// 
 /// [`Vec::into_iter`]: crate::vec::Vec::into_iter
 pub struct IntoIter<'a, T> {

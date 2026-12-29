@@ -98,6 +98,7 @@ impl Display for Error {
 /// #[clone(lifetime = "'b")]
 /// struct Runway<'a, 'b> {
 ///     departures: Box<'b, [usize]>, // Arena allocated
+///     #[clone] // 'a doesn't outlive arena, so Clone it instead
 ///     id: &'a str,
 /// }
 /// ```

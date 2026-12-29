@@ -58,7 +58,7 @@
 #![cfg_attr(feature = "no_std", no_std)]
 #![cfg_attr(feature = "allocator_api", feature(allocator_api))]
 
-// TODO: add benchmarks
+// TODO: 0.3.0 move `no_std` to default `std` feature and make allocator-api use Rust 1.100 api
 
 use crate::boxed::Box;
 use crate::rc::Rc;
@@ -148,17 +148,6 @@ const unsafe fn align_to_unchecked(n: usize, align: usize) -> usize {
 #[inline]
 fn align_down_with_provenance(ptr: *mut u8, align: usize) -> *mut u8 {
     ptr.wrapping_sub(ptr.addr() & (align - 1))
-}
-
-/// Aligns `ptr` up to `align`, keeping provenance
-#[inline]
-unsafe fn align_up_non_null_with_provenance_unchecked(ptr: NonNull<u8>, align: usize) -> NonNull<u8> {
-    unsafe {
-        let addr = ptr.addr().get();
-        let rounded = align_to_unchecked(addr, align);
-        let delta = rounded - addr;
-        ptr.add(delta)
-    }
 }
 
 /// Checks if `addr` is aligned to `align`.
@@ -435,8 +424,9 @@ impl RawArena {
         let cursor_ptr = self.cursor_ptr.get();
         if ptr == cursor_ptr {
             let new_cursor_ptr = unsafe {
-                // Safety: a valid pointer and a layout to an allocation can not create overflow conditions
-                align_up_non_null_with_provenance_unchecked(cursor_ptr.add(layout.size()), layout.align())
+                // Safety: a valid pointer and a layout to an allocation can not create
+                // overflow conditions
+                cursor_ptr.add(layout.size())
             };
             self.cursor_ptr.set(new_cursor_ptr);
         }
@@ -503,10 +493,9 @@ impl RawArena {
         let old_size = old_layout.size();
         let new_size = new_layout.size();
         let delta = old_size - new_size;
-
+        
         if cursor_ptr == ptr && delta >= old_size.div_ceil(2) {
             let new_ptr = unsafe { self.cursor_ptr.get().add(delta) };
-
             unsafe {
                 // Safety: ranges do not overlap because we checked `delta` to be
                 // at least 2 times smaller than `old_size`
@@ -1531,12 +1520,22 @@ impl Arena {
     where
         F: FnOnce() -> T
     {
-        let ptr = NonNull::from_mut(self.try_alloc_with(f)?);
+        let layout = Layout::new::<T>();
+        let ptr = self.try_alloc_layout(layout)?.cast::<T>();
 
-        Some(unsafe {
-            // Safety: we've just allocated `ptr`
-            Rc::new_unchecked(ptr, self.alloc.get_chunk_ptr())
-        })
+        // Freeze current chunk pointer so if `f()` adds a new chunk, Rc will
+        // still guard chunk where `T` is allocated
+        let frozen = self.alloc.get_chunk_ptr();
+        let rc = unsafe {
+            // Safety: `Arena::try_alloc_layout` guarantees the pointer to be valid
+            ptr.write(f());
+
+            // Safety: we've just allocated `ptr` and `frozen` points to its
+            // provenance chunk
+            Rc::new_unchecked(ptr, frozen)
+        };
+
+        Some(rc)
     }
 
     /// Allocates a reference counted array of `T` with `len` length and initializes
@@ -1568,16 +1567,32 @@ impl Arena {
     /// 
     /// See [`Arena::alloc_slice_with_rc`] documentation for an example
     #[inline]
-    pub fn try_alloc_slice_with_rc<T, F>(&self, f: F, len: usize) -> Option<Rc<[T]>>
+    pub fn try_alloc_slice_with_rc<T, F>(&self, mut f: F, len: usize) -> Option<Rc<[T]>>
     where
         F: FnMut(usize) -> T,
     {
-        let ptr = NonNull::from_mut(self.try_alloc_slice_with(f, len)?);
+        let layout = Layout::array::<T>(len).ok()?;
+        let ptr = self.try_alloc_layout(layout)?.cast::<T>();
 
-        Some(unsafe {
-            // Safety: we've just allocated `ptr`
-            Rc::new_unchecked(ptr, self.alloc.get_chunk_ptr())
-        })
+        let frozen = self.alloc.get_chunk_ptr();
+
+        let mut i = 0;
+        while i < len {
+            unsafe {
+                // Safety: we increment `i` up to `len`, which is the size of the allocation
+                ptr.add(i).write(f(i));
+            }
+            i += 1;
+        }
+
+        let rc = unsafe {
+            // Safety: all `..len` elements are initialized above
+            let slice = from_raw_parts_mut(ptr.as_ptr(), len);
+
+            // Safety: `frozen` points to the chunk of `ptr`
+            Rc::new_unchecked(NonNull::from(slice), frozen)
+        };
+        Some(rc)
     }
 
     /// Creates a reference-counted array of `size` length, cloning elements from `slice`

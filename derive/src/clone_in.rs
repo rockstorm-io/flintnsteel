@@ -23,8 +23,7 @@ pub fn clone_in_impl(mut input: DeriveInput) -> Result<TokenStream, Error> {
     let ident = &input.ident;
     let (_, ty_generics, where_clause) = input.generics.split_for_impl();
     let (impl_generics, _, _) = generics.split_for_impl();
-
-    // To push 'clone_in lifetime, to clone `input.generics`.
+    
     // To swap allocator lifetime we need a separate clone of generics because the impl declaration
     // should have source lifetimes.
     //
@@ -229,24 +228,29 @@ fn anon_ident_iter() -> impl Iterator<Item = Ident> {
 /// Returns `true` if `field` requires the macro to use `Clone` trait implementation,
 /// or `false` otherwise.
 ///
-/// If parsing attribute failed, the method returns [`Error`]
+/// Checks all attributes of the field. If parsing failed, returns [`Error`]
 #[inline]
 fn is_skip(field: &Field) -> Result<bool, Error> {
-    if let Some(attr) = field.attrs.first() && attr.path().is_ident("clone") {
-        match &attr.meta {
-            Meta::List(meta) => {
-                // Check for errors, `skip` path is optional
-                let path = syn::parse2::<Path>(meta.tokens.clone()).unwrap();
-                if !path.is_ident("skip") {
-                    return Err(Error::new(ErrorType::UnexpectedMetaType).with_span(path.span()));
+    let mut skip = false;
+    for attr in &field.attrs {
+        if attr.path().is_ident("clone") {
+            match &attr.meta {
+                Meta::List(meta) => {
+                    // Check for errors, `skip` path is optional
+                    let path = syn::parse2::<Path>(meta.tokens.clone()).unwrap();
+                    if !path.is_ident("skip") {
+                        return Err(Error::new(ErrorType::UnexpectedMetaType).with_span(path.span()));
+                    }
                 }
+                Meta::Path(_) => {},
+                _ => return Err(Error::new(ErrorType::UnexpectedMetaFormat).with_span(attr.span())),
             }
-            Meta::Path(_) => {},
-            _ => return Err(Error::new(ErrorType::UnexpectedMetaFormat).with_span(attr.span())),
-        }
 
-        Ok(true)
-    } else {
-        Ok(false)
+            if skip {
+                return Err(Error::new(ErrorType::DuplicateKey { key: "clone" }).with_span(attr.span()));
+            }
+            skip = true;
+        }
     }
+    Ok(skip)
 }

@@ -87,7 +87,7 @@ pub trait CloneIn<'a> {
     ///
     /// Must be `Self` with `'a` allocator lifetime. Arena-allocated types (`&str`, `&[T]`)
     /// return `&'a mut`
-    type Cloned: 'a;
+    type Cloned;
 
     /// Allocate a span of memory inside `arena` and copy a duplicate of `self` into it.
     ///
@@ -107,7 +107,7 @@ pub trait CloneIn<'a> {
 
 impl<'a, T> CloneIn<'a> for &[T]
 where
-    T: CloneIn<'a>,
+    T: CloneIn<'a> + 'a,
 {
     type Cloned = &'a mut [T::Cloned];
 
@@ -181,7 +181,7 @@ macro_rules! copy_clone_in {
     };
 }
 
-copy_clone_in!(u8, i8, u16, i16, u32, i32, u64, i64, u128, i128, f32, f64, usize, bool, char);
+copy_clone_in!(u8, i8, u16, i16, u32, i32, u64, i64, u128, i128, f32, f64, usize, isize, bool, char);
 
 macro_rules! tuple_clone_in {
     ($(($($ty:ident $idx:tt),+))*) => {

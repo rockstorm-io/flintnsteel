@@ -84,10 +84,8 @@ use crate::boxed::CloneIn;
 ///
 /// Reference counting is cheap due to the nature of arena allocators: just don't
 /// deallocate chunk unless the count is zero. But this behavior may result in
-/// unexpected memory usage for certain situations. In we, for example, have a chunk
-/// of 1 MiB and just a single 64 byte allocation blocks the chunk from deallocating
-/// itself, this drawback would be really unpleasant (although such situation
-/// is extremely rare).
+/// unexpected memory usage for certain situations. A 1 MiB chunk and just a single 64 byte
+/// allocation blocks the memory from deallocating itself.
 /// 
 /// In general, [`Rc`] should be used either when you can't freely pass lifetime of
 /// the arena and can store these counters in a group, or you want shared access.
@@ -190,12 +188,13 @@ impl<T: ?Sized> Rc<T> {
 
     /// Pins `this`, creating a new [`Pin`].
     ///
-    /// This is safe because [`Rc`] owns its allocation, preventing the drop completely
-    /// until at least one clone of it exist
+    /// This is safe because [`Rc`] guards its allocation while at least one of its
+    /// instances exists. Note that [`Rc`] never drops its value, so this method
+    /// is unsound unless `needs_drop::<T>()` is false
     #[inline]
     pub const fn pin(this: Self) -> Pin<Rc<T>> {
         unsafe {
-            // Safety: `Box<T>` owns its value, and arena guarantees it to live for an entire
+            // Safety: `Rc<T>` owns its value, and arena guarantees it to live for an entire
             // duration of 'a lifetime
             Pin::new_unchecked(this)
         }
