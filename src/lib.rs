@@ -246,9 +246,18 @@ impl ChunkFooter {
             // Safety: caller guarantees `ptr` to be valid `ChunkFooter`
             ptr.as_ref()
         };
-        footer.refcount.update(|c| cfg_select! {
-            target_pointer_width = "32" => c.checked_add(1).expect("reference counter overflow"),
-            _ => c.wrapping_add(1)
+        footer.refcount.update(|c| {
+            // On 32-bit systems overflow is possible. However, LLVM
+            // can fold a loop and wrap the counter instead, for example:
+            //
+            //     let rc = arena.alloc_rc(0);
+            //     for _ in 0..usize::MAX {
+            //         core::mem::forget(rc.clone());
+            //     }
+            //
+            // The loop is removed but the check is, resulting in overflow, thus
+            // corrupting any other Rc allocated inside the same chunk
+            c.checked_add(1).expect("reference count overflow")
         });
     }
     
