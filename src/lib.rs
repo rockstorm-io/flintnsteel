@@ -150,6 +150,20 @@ fn align_down_with_provenance(ptr: *mut u8, align: usize) -> *mut u8 {
     ptr.wrapping_sub(ptr.addr() & (align - 1))
 }
 
+/// Aligns `n` down to `align`.
+///
+/// # Example
+///
+/// ```ignore
+/// use crate::align_down_to;
+///
+/// assert_eq!(align_down_to(15, 4), 12);
+/// ```
+#[inline]
+fn align_down_to(n: usize, align: usize) -> usize {
+    n & !(align - 1)
+}
+
 /// Checks if `addr` is aligned to `align`.
 ///
 /// # Safety
@@ -158,7 +172,7 @@ fn align_down_with_provenance(ptr: *mut u8, align: usize) -> *mut u8 {
 #[cfg(any(feature = "vec", feature = "allocator_api", feature = "allocator-api2"))]
 #[inline]
 unsafe fn is_aligned_to_unchecked(addr: usize, align: usize) -> bool {
-    addr & (align - 1) == addr
+    addr & (align - 1) == 0
 }
 
 /// Alignment of arena's chunks
@@ -232,7 +246,10 @@ impl ChunkFooter {
             // Safety: caller guarantees `ptr` to be valid `ChunkFooter`
             ptr.as_ref()
         };
-        footer.refcount.update(|c| c.wrapping_add(1));
+        footer.refcount.update(|c| cfg_select! {
+            target_pointer_width = "32" => c.checked_add(1).expect("reference counter overflow"),
+            _ => c.wrapping_add(1)
+        });
     }
     
     /// Deallocates a chunk described by [`ChunkFooter`] or decrements the reference
@@ -291,7 +308,7 @@ impl ChunkFooter {
 /// Reference counted allocations are valid for their origin chunk until
 /// the refcount is zero
 #[repr(C)]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct RawArena {
     /// Bump allocation pointer, pointing to the last allocation of the current chunk.
     ///
@@ -498,10 +515,14 @@ impl RawArena {
 
         let old_size = old_layout.size();
         let new_size = new_layout.size();
-        let delta = old_size - new_size;
-        
+        let delta = align_down_to(old_size - new_size, new_layout.align());
+
         if cursor_ptr == ptr && delta >= old_size.div_ceil(2) {
-            let new_ptr = unsafe { cursor_ptr.add(delta) };
+            let new_ptr = unsafe {
+                // Safety: `ptr` denotes currently allocated block
+                cursor_ptr.add(delta)
+            };
+
             unsafe {
                 // Safety: ranges do not overlap because we checked `delta` to be
                 // at least 2 times smaller than `old_size`
@@ -692,6 +713,74 @@ impl<T> Drop for ArrayDropGuard<T> {
             // never panicked, so we assume that the panic appeared, and drop the elements
             drop_in_place(slice_from_raw_parts_mut(self.ptr.as_ptr(), self.len));
         }
+    }
+}
+
+// Helper methods for shared *_rc and raw slice allocations.
+// Refcount clones must freeze destination pointer before initializing memory
+
+/// Clones `slice` to `ptr`, without dropping initialized elements if one of them panics.
+///
+/// # Safety
+///
+/// `ptr` must be aligned, valid for writes of `slice.len()` elements
+#[inline]
+#[allow(clippy::mut_from_ref)]
+unsafe fn clone_slice_to<'a, T>(slice: &[T], ptr: NonNull<T>) -> &'a mut [T]
+where
+    T: Clone,
+{
+    for (idx, value) in slice.iter().cloned().enumerate() {
+        unsafe {
+            // Safety: `ptr` points to an allocation capable of holding `slice`, therefore
+            // both addition of index and write of a value derived from `slice` are valid
+            ptr.add(idx).write(value)
+        }
+    }
+
+    unsafe {
+        // Safety: allocation is exclusive and the data is initialized
+        from_raw_parts_mut(ptr.as_ptr(), slice.len())
+    }
+}
+
+
+/// Clones `slice` into `ptr`, padding with `pad` to reach targeted size.
+///
+/// # Safety
+///
+/// `ptr` must be aligned, valid for writes of `size` elements
+#[inline]
+unsafe fn clone_padded_to<'a, T: Clone>(slice: &[T], size: usize, pad: T, ptr: NonNull<T>) -> &'a mut [T] {
+    let n = slice.len();
+    let min = size.min(n);
+
+    for (i, v) in slice.iter().take(min).enumerate() {
+        unsafe {
+            // Safety: the iterator is restricted up to `min` elements, so `i` can not
+            // increment more than `size`
+            ptr.add(i).write(v.clone());
+        }
+    }
+
+    if size > n {
+        let trail = size - 1;
+        let mut i = n;
+        while i < trail {
+            unsafe {
+                // Safety: `i` is within `n..size - 1`. The subtraction can not overflow
+                // because `min > n`, `size == 0` will not trigger this code
+                ptr.add(i).write(pad.clone());
+            }
+            i += 1;
+        }
+
+        // Safety: `ptr` is allocated for `size` elements
+        unsafe { ptr.add(i).write(pad) };
+    }
+
+    unsafe {
+        from_raw_parts_mut(ptr.as_ptr(), size)
     }
 }
 
@@ -1027,18 +1116,7 @@ impl Arena {
         let layout = Layout::for_value(slice);
         let ptr = self.try_alloc_layout(layout)?.cast::<T>();
 
-        for (idx, value) in slice.iter().cloned().enumerate() {
-            unsafe {
-                // Safety: `ptr` points to an allocation capable of holding `slice`, therefore
-                // both addition of index and write of a value derived from `slice` are valid
-                ptr.add(idx).write(value)
-            }
-        }
-
-        Some(unsafe {
-            // Safety: allocation is exclusive and the data is initialized
-            from_raw_parts_mut(ptr.as_ptr(), slice.len())
-        })
+        Some(unsafe { clone_slice_to(slice, ptr) })
     }
 
     /// Allocates a copy of `str` and returns an exclusive reference to it.
@@ -1290,36 +1368,7 @@ impl Arena {
         let layout = Layout::array::<T>(size).ok()?;
         let ptr = self.try_alloc_layout(layout)?.cast::<T>();
 
-        let n = slice.len();
-        let min = size.min(n);
-
-        for (i, v) in slice.iter().take(min).enumerate() {
-            unsafe {
-                // Safety: the iterator is restricted up to `min` elements, so `i` can not
-                // increment more than `size`
-                ptr.add(i).write(v.clone());
-            }
-        }
-
-        if size > n {
-            let trail = size - 1;
-            let mut i = n;
-            while i < trail {
-                unsafe {
-                    // Safety: `i` is within `n..size - 1`. The subtraction can not overflow
-                    // because `min > n`, `size == 0` will not trigger this code
-                    ptr.add(i).write(pad.clone());
-                }
-                i += 1;
-            }
-
-            // Safety: `ptr` is allocated for `size` elements
-            unsafe { ptr.add(i).write(pad) };
-        }
-
-        Some(unsafe {
-            from_raw_parts_mut(ptr.as_ptr(), size)
-        })
+        Some(unsafe { clone_padded_to(slice, size, pad, ptr) })
     }
 
     /// Allocates `layout` inside this [`Arena`] and returns pointer to the allocation.
@@ -1454,12 +1503,20 @@ impl Arena {
     where
         T: Clone,
     {
-        let ptr = NonNull::from_mut(self.try_alloc_slice_cloned(slice)?);
+        let layout = Layout::array::<T>(slice.len()).ok()?;
+        let ptr = self.try_alloc_layout(layout)?.cast::<T>();
 
-        Some(unsafe {
-            // Safety: we've just allocated `ptr`
-            Rc::new_unchecked(ptr, self.alloc.get_chunk_ptr())
-        })
+        let frozen = self.alloc.get_chunk_ptr();
+        let rc = unsafe {
+            // Safety: `ptr` is allocated with `slice.len()` capacity and arena
+            // guarantees alignment
+            let init = clone_slice_to(slice, ptr);
+
+            // Safety: we've just allocated `ptr` and `frozen` points to its
+            // provenance chunk
+            Rc::new_unchecked(NonNull::from_mut(init), frozen)
+        };
+        Some(rc)
     }
     
     /// Allocates a reference counted copy of `str` inside this [`Arena`].
@@ -1618,12 +1675,19 @@ impl Arena {
     /// Attempts to allocate reference-counted slice of `size` length, cloning `slice` into it
     /// and filling any excess capacity with `pad`. Returns `None` if allocation failed
     pub fn try_alloc_slice_padded_with_rc<T: Clone>(&self, slice: &[T], pad: T, size: usize) -> Option<Rc<[T]>> {
-        let ptr = NonNull::from_mut(self.try_alloc_slice_padded(slice, pad, size)?);
+        let layout = Layout::array::<T>(size).ok()?;
+        let ptr = self.try_alloc_layout(layout)?.cast::<T>();
 
-        Some(unsafe {
-            // Safety: we've just allocated `ptr`
-            Rc::new_unchecked(ptr, self.alloc.get_chunk_ptr())
-        })
+        let frozen = self.alloc.get_chunk_ptr();
+        let rc = unsafe {
+            // Safety: `ptr` is allocated with `size` capacity and arena guarantees alignment
+            let init = clone_padded_to(slice, size, pad, ptr);
+
+            // Safety: we've just allocated `ptr` and `frozen` points to its
+            // provenance chunk
+            Rc::new_unchecked(NonNull::from_mut(init), frozen)
+        };
+        Some(rc)
     }
 
     /// Allocates `value` inside this [`Arena`] and puts it in a fresh [`Box`].

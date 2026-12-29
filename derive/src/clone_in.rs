@@ -7,6 +7,7 @@ use syn::visit_mut::VisitMut;
 
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote, ToTokens};
+use crate::ErrorType::InvalidExpr;
 
 /// Implements `CloneIn` trait for a struct or an enum, or returns [`Error`]
 pub fn clone_in_impl(mut input: DeriveInput) -> Result<TokenStream, Error> {
@@ -237,7 +238,8 @@ fn is_skip(field: &Field) -> Result<bool, Error> {
             match &attr.meta {
                 Meta::List(meta) => {
                     // Check for errors, `skip` path is optional
-                    let path = syn::parse2::<Path>(meta.tokens.clone()).unwrap();
+                    let path = syn::parse2::<Path>(meta.tokens.clone())
+                        .map_err(|_| Error::new(InvalidExpr { expr: meta.tokens.to_string() }))?;
                     if !path.is_ident("skip") {
                         return Err(Error::new(ErrorType::UnexpectedMetaType).with_span(path.span()));
                     }

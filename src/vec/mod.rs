@@ -1921,6 +1921,7 @@ impl<'a, T: Clone> Vec<'a, T> {
     /// ```
     pub fn extend_from_within<R: RangeBounds<usize>>(&mut self, src: R) {
         let Range { start, end } = range(src, self.len());
+        self.reserve(end - start);
 
         let (initialized, uninitialized, len) = self.split_at_spare_capacity();
         let to_clone = &initialized[start..end];
@@ -2000,7 +2001,7 @@ impl<'a, T> Vec<'a, T> {
     /// of this [`Vec`], therefore we need to grow
     #[inline]
     const fn needs_to_grow(&self, additional: usize) -> bool {
-        self.len() + additional > self.cap
+        additional > self.cap - self.len
     }
 
     /// Calculates [`Layout`] of the allocation this [`Vec`] is currently owning.
