@@ -4,7 +4,6 @@ use core::ptr::{copy_nonoverlapping, NonNull};
 use core::ops::{Deref, DerefMut};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
-use core::cmp::max;
 
 extern crate alloc as _alloc;
 
