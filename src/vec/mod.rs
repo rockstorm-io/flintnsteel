@@ -669,7 +669,8 @@ impl<'a, T> Vec<'a, T> {
     pub fn try_reserve(&mut self, additional: usize) -> Result<(), AllocError> {
         if self.needs_to_grow(additional) {
             #[cold]
-            fn reserve_try_grow<T>(vec: &mut Vec<'_, T>, new_cap: usize) -> Result<(), AllocError> {
+            fn reserve_try_grow<T>(vec: &mut Vec<'_, T>, additional: usize) -> Result<(), AllocError> {
+                let new_cap = vec.cap.checked_add(additional).ok_or(AllocError)?;
                 let cap_amortized = vec.cap.saturating_mul(2);
                 let new_cap = max(cap_amortized, new_cap);
 
@@ -677,7 +678,7 @@ impl<'a, T> Vec<'a, T> {
                     vec.try_grow_unchecked(new_cap)
                 }
             }
-            reserve_try_grow(self, self.len() + additional)?;
+            reserve_try_grow(self, additional)?;
         }
 
         Ok(())
@@ -728,12 +729,13 @@ impl<'a, T> Vec<'a, T> {
     pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), AllocError> {
         if self.needs_to_grow(additional) {
             #[cold]
-            fn reserve_try_grow_exact<T>(vec: &mut Vec<'_, T>, new_cap: usize) -> Result<(), AllocError> {
+            fn reserve_try_grow_exact<T>(vec: &mut Vec<'_, T>, additional: usize) -> Result<(), AllocError> {
+                let new_cap = vec.cap.checked_add(additional).ok_or(AllocError)?;
                 unsafe {
                     vec.try_grow_unchecked(new_cap)
                 }
             }
-            reserve_try_grow_exact(self, self.len() + additional)?;
+            reserve_try_grow_exact(self, additional)?;
         }
         Ok(())
     }

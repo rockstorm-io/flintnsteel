@@ -189,7 +189,7 @@ impl<T> Drain<'_, T> {
             // Safety: we have exclusive access to self
             self.ptr.as_mut()
         };
-        vec.reserve(additional);
+        vec.reserve(self.tail_len + additional);
 
         let new_tail_start = self.tail_start + additional;
         unsafe {

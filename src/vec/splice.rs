@@ -29,7 +29,7 @@ where
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.replace_with.size_hint()
+        self.drain.size_hint()
     }
 }
 
@@ -69,7 +69,7 @@ where
                 return;
             }
 
-            let (lower_bound, _) = self.drain.size_hint();
+            let (lower_bound, _) = self.replace_with.size_hint();
             if lower_bound > 0 {
                 self.drain.move_tail(lower_bound);
                 if !self.drain.fill(&mut self.replace_with) {

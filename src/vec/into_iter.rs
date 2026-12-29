@@ -93,7 +93,7 @@ impl<'a, T> FusedIterator for IntoIter<'a, T> {}
 impl<'a, T> Drop for IntoIter<'a, T> {
     fn drop(&mut self) {
         unsafe {
-            drop_in_place(slice_from_raw_parts_mut(self.ptr, self.end.offset_from_unsigned(self.ptr)))
+            drop_in_place(slice_from_raw_parts_mut(self.ptr, self.len()))
         }
     }
 }
